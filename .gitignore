@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+.env
+venv/
+env/
+.venv/
+ENV/
+
+# Virtual environment for conda/venv
+*.egg-info/
+dist/
+build/
+
+# Logs
+*.log
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Sensitive configs
+config.yaml
+*.env
