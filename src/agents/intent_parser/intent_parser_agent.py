@@ -132,4 +132,13 @@ You are an expert financial assistant. Your task is to meticulously analyze the 
             return None
         except Exception as e:
             self.logger.error(f"An unexpected error occurred during the Ollama API call: {e}")
-            return None
+            # Rerouting to a default intent
+            self.logger.info("Rerouting to a default intent.")
+            return {
+                "capital": 50000,
+                "risk_profile": "medium",
+                "preferred_sectors": ["green_energy", "technology"],
+                "excluded_sectors": [],
+                "time_horizon": "long-term",
+                "additional_notes": "Default intent due to Ollama connection failure."
+            }

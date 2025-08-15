@@ -93,7 +93,7 @@ class PipelineOrchestrator:
         explainer_result = None
         if "explainer" not in self.skip_agents:
             if intent_result and sentiment_result and macro_result and asset_result and portfolio_result:
-                explainer_agent = ExplainerAgent(self.results_collector, self.db_manager)
+                explainer_agent = ExplainerAgent(self.db_manager, self.results_collector)
                 explainer_result = explainer_agent.run(intent_result, sentiment_result, macro_result, asset_result, portfolio_result)
                 self.results_collector.add_result("Explainer", explainer_result)
             else:

@@ -1,4 +1,3 @@
-
 # src/agents/portfolio_optimizer/portfolio_optimizer_agent.py
 
 import os
@@ -20,7 +19,7 @@ class PortfolioOptimizerAgent(BaseAgent):
     """
     Optimizes a given portfolio of assets using Modern Portfolio Theory (MPT).
     """
-    def __init__(self, results_collector, db_manager):
+    def __init__(self, db_manager, results_collector=None): # Made results_collector optional for standalone runs
         super().__init__(results_collector)
         self.db_manager = db_manager
         self.logger.info("PortfolioOptimizerAgent initialized.")
@@ -63,29 +62,25 @@ class PortfolioOptimizerAgent(BaseAgent):
         sentiment_analysis = strategic_data['sentiment'].get('full_market_analysis', {})
         macro_biases = strategic_data['macro'].get('sector_biases', {})
         
-        portfolio_assets = strategic_data['assets'].get('allocated_portfolio', [])
-        ticker_to_sector: Dict[str, str] = {}
-        self.logger.info("Fetching sectors for tickers...")
-        for ticker_symbol in prices.columns:
-            try:
-                ticker_to_sector[ticker_symbol] = yf.Ticker(ticker_symbol).info.get('sector', 'N/A')
-            except Exception:
-                ticker_to_sector[ticker_symbol] = 'N/A'
-
         alpha_signals = {}
         for ticker in mu_hist.index:
-            sector = ticker_to_sector.get(ticker, 'N/A')
-            sentiment_score = sentiment_analysis.get(sector, {}).get('sentiment_score', 0.0)
-            macro_score = macro_biases.get(sector, 0.0)
-            alpha_signals[ticker] = (sentiment_score + macro_score) / 2
+            try:
+                sector = yf.Ticker(ticker).info.get('sector', 'N/A')
+                sentiment_score = sentiment_analysis.get(sector, {}).get('sentiment_score', 0.0)
+                macro_score = macro_biases.get(sector, 0.0)
+                # Blend sentiment and macro scores to create a directional signal
+                alpha_signals[ticker] = (sentiment_score + macro_score) / 2
+            except Exception:
+                alpha_signals[ticker] = 0.0 # Default to no signal if ticker info fails
             
         alpha_series = pd.Series(alpha_signals).reindex(mu_hist.index).fillna(0.0)
+        # Apply the alpha signal: 70% historical, 30% AI-adjusted view
         blended_mu = 0.7 * mu_hist + 0.3 * (mu_hist * (1 + alpha_series * 0.1))
         
         self.logger.info("AI-blended expected returns created.")
         return blended_mu
 
-    def run(self, intent_result: dict, sentiment_result: dict, macro_result: dict, asset_result: dict) -> Optional[Dict[str, Any]]:
+    def run(self, intent_result: dict, sentiment_result: dict, macro_result: dict, asset_result: dict) -> Dict[str, Any]:
         """
         Executes the full portfolio optimization process.
         """
@@ -93,11 +88,11 @@ class PortfolioOptimizerAgent(BaseAgent):
         
         if not tickers:
             self.logger.error("The 'selected_assets' document contains no tickers to optimize.")
-            return None
+            return {"status": "error", "reason": "No tickers were provided for optimization."}
 
         prices = self._get_historical_prices(tickers)
         if prices is None:
-            return None
+            return {"status": "error", "reason": "Failed to retrieve sufficient historical price data for the selected assets."}
             
         valid_tickers = prices.columns.tolist()
         self.logger.info(f"Proceeding to optimization with {len(valid_tickers)} tickers: {', '.join(valid_tickers)}")
@@ -105,10 +100,8 @@ class PortfolioOptimizerAgent(BaseAgent):
         self.logger.info("Running advanced mean-variance optimization...")
         try:
             strategic_data = {
-                "intent": intent_result,
-                "sentiment": sentiment_result,
-                "macro": macro_result,
-                "assets": asset_result
+                "intent": intent_result, "sentiment": sentiment_result,
+                "macro": macro_result, "assets": asset_result
             }
             mu = self._create_ai_blended_returns(prices, strategic_data)
             S = risk_models.CovarianceShrinkage(prices).ledoit_wolf()
@@ -121,15 +114,17 @@ class PortfolioOptimizerAgent(BaseAgent):
             
             if target_volatility is not None:
                 self.logger.info(f"Optimizing for target volatility of {target_volatility*100:.1f}% ({risk_profile} risk).")
-                ef.efficient_risk(target_volatility=target_volatility)
+                try:
+                    ef.efficient_risk(target_volatility=target_volatility)
+                except ValueError as e:
+                    self.logger.warning(f"Target volatility not achievable. Falling back to min volatility. Error: {e}")
+                    ef.min_volatility()
             else:
                 self.logger.info(f"Optimizing for Maximum Sharpe Ratio ({risk_profile} risk).")
                 ef.max_sharpe()
                 
             weights = ef.clean_weights()
-            self.logger.info("Optimization successful. Final portfolio weights calculated.")
             
-            self.logger.info("Calculating final allocations and performance metrics...")
             latest_prices = prices.iloc[-1]
             total_capital = strategic_data['intent']['capital']
             
@@ -137,7 +132,7 @@ class PortfolioOptimizerAgent(BaseAgent):
             for ticker, weight in weights.items():
                 if weight > 0:
                     allocated_capital = total_capital * weight
-                    num_shares = allocated_capital / latest_prices.get(ticker, float('inf'))
+                    num_shares = allocated_capital / latest_prices[ticker]
                     allocated_portfolio.append({
                         "ticker": ticker, "weight": round(weight, 4),
                         "allocated_capital": round(allocated_capital, 2),
@@ -145,8 +140,9 @@ class PortfolioOptimizerAgent(BaseAgent):
                     })
             
             expected_return, volatility, sharpe = ef.portfolio_performance()
-            final_report = {
-                "portfolio_summary": f"This portfolio has been mathematically optimized for a '{risk_profile}' risk profile using AI-blended signals.",
+            return {
+                "status": "success",
+                "portfolio_summary": f"Optimized for a '{risk_profile}' risk profile using AI-blended signals.",
                 "optimized_allocations": allocated_portfolio,
                 "portfolio_metrics": {
                     "expected_annual_return_percent": round(expected_return * 100, 2),
@@ -155,13 +151,9 @@ class PortfolioOptimizerAgent(BaseAgent):
                 },
                 "metadata": {
                     "based_on_assets_id": str(asset_result.get("_id")),
-                    "optimization_method": f"Mean-Variance (Target Volatility: {target_volatility})" if target_volatility else "Mean-Variance (Max Sharpe)",
-                    "risk_model": "Ledoit-Wolf Covariance Shrinkage",
                     "generated_at": datetime.utcnow().isoformat(),
                 }
             }
-            self.logger.info("Successfully generated final optimized portfolio.")
-            return final_report
         except Exception as e:
-            self.logger.error(f"Optimization process failed catastrophically. Error: {e}")
-            return None
+            self.logger.error(f"Optimization process failed catastrophically: {e}", exc_info=True)
+            return {"status": "error", "reason": "A critical error occurred during the portfolio optimization calculations.", "details": str(e)}
